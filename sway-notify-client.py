@@ -11,6 +11,7 @@ import sys
 from pathlib import Path
 import urllib.request
 import urllib.error
+from loguru import logger
 
 
 # Find certificate file location
@@ -58,10 +59,10 @@ def send_notification(host: str, title: str, message: str, urgency: str = 'norma
     # Find certificate file
     cert_file = find_cert_file()
     if not cert_file:
-        print('Error: server-cert.pem not found', file=sys.stderr)
-        print('Please ensure:', file=sys.stderr)
-        print('  1. server-cert.pem is in the same directory as the client script', file=sys.stderr)
-        print('  2. or certificate is in ~/.config/sway/thirdparty-tool/sway-remote-notify/', file=sys.stderr)
+        logger.error('server-cert.pem not found')
+        logger.info('Please ensure:')
+        logger.info('  1. server-cert.pem is in the same directory as the client script')
+        logger.info('  2. or certificate is in ~/.config/sway/thirdparty-tool/sway-remote-notify/')
         return False
 
     try:
@@ -81,26 +82,26 @@ def send_notification(host: str, title: str, message: str, urgency: str = 'norma
             if response.status == 200:
                 return True
             else:
-                print(f'Error: HTTP {response.status}', file=sys.stderr)
+                logger.error(f'HTTP {response.status}')
                 return False
 
     except ssl.SSLError as e:
-        print(f'SSL error: {e}', file=sys.stderr)
-        print('Hint: Server certificate may have been updated, please copy server-cert.pem again', file=sys.stderr)
+        logger.error(f'SSL error: {e}')
+        logger.info('Hint: Server certificate may have been updated, please copy server-cert.pem again')
         return False
     except urllib.error.URLError as e:
-        print(f'Error: {e.reason}', file=sys.stderr)
+        logger.error(f'Connection error: {e.reason}')
         return False
     except Exception as e:
-        print(f'Error: {e}', file=sys.stderr)
+        logger.error(f'Unexpected error: {e}')
         return False
 
 
 def main():
     """Command line entry point"""
     if len(sys.argv) < 3:
-        print('Usage: sway-notify-client.py <host> <title> <message> [urgency]')
-        print('Example: sway-notify-client.py 192.168.1.100 "Claude Code" "Needs approval" critical')
+        logger.error('Usage: sway-notify-client.py <host> <title> <message> [urgency]')
+        logger.info('Example: sway-notify-client.py 192.168.1.100 "Claude Code" "Needs approval" critical')
         sys.exit(1)
 
     host = sys.argv[1]
@@ -109,10 +110,10 @@ def main():
     urgency = sys.argv[4] if len(sys.argv) > 4 else 'normal'
 
     if send_notification(host, title, message, urgency):
-        print(f'✓ Notification sent to {host}')
+        logger.success(f'Notification sent to {host}')
         sys.exit(0)
     else:
-        print(f'✗ Failed to send notification', file=sys.stderr)
+        logger.error('Failed to send notification')
         sys.exit(1)
 
 

@@ -16,6 +16,7 @@ from aiohttp import web
 import dbus
 import dbus.mainloop.glib
 from gi.repository import GLib
+from loguru import logger
 
 PORT = 8765
 CERT_DIR = Path.home() / '.config/sway/thirdparty-tool/sway-remote-notify'
@@ -82,7 +83,7 @@ class NotificationManager:
             30000                   # timeout (30 seconds)
         )
 
-        print(f"Sent notification ID {notification_id}: {title}")
+        logger.info(f"Sent notification ID {notification_id}: {title}")
 
         # Create Future to wait for notification close
         future = self.loop.create_future()
@@ -92,7 +93,7 @@ class NotificationManager:
             # Wait for notification to close (max 60 seconds)
             reason = await asyncio.wait_for(future, timeout=60.0)
 
-            print(f"Notification {notification_id} closed, reason: {reason}")
+            logger.info(f"Notification {notification_id} closed, reason: {reason}")
 
             # Handle based on close reason
             if reason == 2:  # User actively closed
@@ -100,14 +101,14 @@ class NotificationManager:
                 result = await self._show_swaynag(title, message)
                 return result
             elif reason == 1:  # Timeout
-                print(f"Notification {notification_id} timed out, auto-reject")
+                logger.info(f"Notification {notification_id} timed out, auto-reject")
                 return 'timeout'
             else:
-                print(f"Notification {notification_id} closed by other means, reject")
+                logger.info(f"Notification {notification_id} closed by other means, reject")
                 return 'dismiss'
 
         except asyncio.TimeoutError:
-            print(f"Waiting for notification {notification_id} response timed out")
+            logger.warning(f"Waiting for notification {notification_id} response timed out")
             return 'timeout'
 
         finally:
@@ -120,7 +121,7 @@ class NotificationManager:
 
         Returns: 'approve' or 'reject'
         """
-        print(f"Showing swaynag: {title}")
+        logger.info(f"Showing swaynag: {title}")
 
         # Create temporary file to store user choice
         import tempfile
@@ -148,14 +149,14 @@ class NotificationManager:
                     result = f.read().strip()
 
                 if result == 'approve':
-                    print("User approved")
+                    logger.info("User approved")
                     return 'approve'
                 else:
-                    print("User rejected")
+                    logger.info("User rejected")
                     return 'reject'
             except FileNotFoundError:
                 # User closed swaynag directly (Esc or close button)
-                print("User cancelled")
+                logger.info("User cancelled")
                 return 'reject'
 
         finally:
@@ -192,7 +193,7 @@ async def handle_notification(request):
         # Send notification and wait for response (async, non-blocking)
         result = await notification_manager.send_notification(title, message, urgency)
 
-        print(f"✓ {request.remote}: {title} -> {result}")
+        logger.info(f"✓ {request.remote}: {title} -> {result}")
 
         return web.json_response({
             'status': 'ok',
@@ -202,7 +203,7 @@ async def handle_notification(request):
     except json.JSONDecodeError:
         return web.json_response({'error': 'Invalid JSON'}, status=400)
     except Exception as e:
-        print(f"Error: {e}")
+        logger.error(f"Error: {e}")
         import traceback
         traceback.print_exc()
         return web.json_response({'error': str(e)}, status=500)
@@ -215,7 +216,7 @@ async def health_check(request):
 
 def generate_certificate():
     """Auto-generate self-signed certificate"""
-    print('Certificate not found, generating...')
+    logger.info('Certificate not found, generating...')
 
     # Ensure directory exists
     CERT_DIR.mkdir(parents=True, exist_ok=True)
@@ -234,19 +235,18 @@ def generate_certificate():
         KEY_FILE.chmod(0o600)
         CERT_FILE.chmod(0o644)
 
-        print(f'✓ Certificate generated successfully')
-        print(f'  Public key: {CERT_FILE}')
-        print(f'  Private key: {KEY_FILE}')
-        print(f'  Valid for: 10 years')
-        print()
+        logger.success(f'Certificate generated successfully')
+        logger.info(f'  Public key: {CERT_FILE}')
+        logger.info(f'  Private key: {KEY_FILE}')
+        logger.info(f'  Valid for: 10 years')
 
     except subprocess.CalledProcessError as e:
-        print(f'Error: Certificate generation failed')
-        print(f'stderr: {e.stderr}')
+        logger.error(f'Certificate generation failed')
+        logger.error(f'stderr: {e.stderr}')
         exit(1)
     except FileNotFoundError:
-        print('Error: openssl not installed')
-        print('Install with: sudo pacman -S openssl')
+        logger.error('openssl not installed')
+        logger.info('Install with: sudo pacman -S openssl')
         exit(1)
 
 
@@ -287,18 +287,19 @@ async def main():
     site = web.TCPSite(runner, '0.0.0.0', PORT, ssl_context=ssl_context)
     await site.start()
 
-    print(f'Sway Notification Server (Async HTTPS) running on port {PORT}')
-    print(f'Certificate: {CERT_FILE}')
-    print('Supports concurrent notification processing')
+    logger.success(f'Sway Notification Server (Async HTTPS) running on port {PORT}')
+    logger.info(f'Certificate: {CERT_FILE}')
+    logger.info('Supports concurrent notification processing')
 
     # Keep running
     try:
         await asyncio.Event().wait()
     except KeyboardInterrupt:
-        print('\nServer stopped')
+        logger.info('\nServer stopped')
 
 
 if __name__ == '__main__':
     asyncio.run(main())
+
 
 

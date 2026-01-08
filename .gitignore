@@ -1,0 +1,5 @@
+# 忽略私钥（敏感文件）
+server-key.pem
+
+# 公钥（server-cert.pem）会被提交到 Git
+# 这样其他机器可以直接使用，无需手动分发

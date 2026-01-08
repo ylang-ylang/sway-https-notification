@@ -8,6 +8,8 @@ Supports concurrent notification processing
 
 import asyncio
 import json
+import os
+import signal
 import ssl
 import subprocess
 import threading
@@ -18,10 +20,12 @@ import dbus.mainloop.glib
 from gi.repository import GLib
 from loguru import logger
 
+# Configuration
 PORT = 8765
-CERT_DIR = Path.home() / '.config/sway/thirdparty-tool/sway-remote-notify'
+CERT_DIR = Path.home() / '.config/sway/thirdparty-tool/sway-remote-notify'  # Keep original path
 CERT_FILE = CERT_DIR / 'server-cert.pem'
 KEY_FILE = CERT_DIR / 'server-key.pem'
+PID_FILE = Path.home() / '.local/run/sway-remote-notify/server.pid'  # Separate PID location
 
 # Store pending notification responses
 # notification_id -> asyncio.Future
@@ -250,9 +254,70 @@ def generate_certificate():
         exit(1)
 
 
-async def main():
-    """Main function"""
+def kill_existing_server():
+    """Kill existing server if running"""
+    if not PID_FILE.exists():
+        return
+
+    try:
+        with open(PID_FILE, 'r') as f:
+            old_pid = int(f.read().strip())
+
+        # Check if process exists
+        try:
+            os.kill(old_pid, 0)  # Test if process exists
+            logger.warning(f"Found existing server (PID: {old_pid}), killing it...")
+            os.kill(old_pid, signal.SIGTERM)
+
+            # Wait a bit for graceful shutdown
+            import time
+            time.sleep(0.5)
+
+            # Force kill if still alive
+            try:
+                os.kill(old_pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass  # Already dead
+
+            logger.info("Old server killed")
+        except ProcessLookupError:
+            # Process doesn't exist, just clean up PID file
+            pass
+
+    except (ValueError, FileNotFoundError):
+        pass
+    finally:
+        # Remove stale PID file
+        try:
+            PID_FILE.unlink()
+        except FileNotFoundError:
+            pass
+
+
+def write_pid_file():
+    """Write current process PID to file"""
+    PID_FILE.parent.mkdir(parents=True, exist_ok=True)
+    with open(PID_FILE, 'w') as f:
+        f.write(str(os.getpid()))
+
+
+def cleanup_pid_file():
+    """Remove PID file on exit"""
+    try:
+        PID_FILE.unlink()
+    except FileNotFoundError:
+        pass
+
+
+async def async_main():
+    """Async main function"""
     global notification_manager, glib_thread
+
+    # Kill existing server if any
+    kill_existing_server()
+
+    # Write our PID
+    write_pid_file()
 
     # Check and auto-generate certificate
     if not CERT_FILE.exists() or not KEY_FILE.exists():
@@ -298,8 +363,13 @@ async def main():
         logger.info('\nServer stopped')
 
 
+def main():
+    """Command line entry point"""
+    asyncio.run(async_main())
+
+
 if __name__ == '__main__':
-    asyncio.run(main())
+    main()
 
 
 

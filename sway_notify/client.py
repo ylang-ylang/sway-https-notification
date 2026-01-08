@@ -260,8 +260,8 @@ def send_with_retry(host: str, title: str, message: str, urgency: str = 'normal'
 def main():
     """Command line entry point"""
     if len(sys.argv) < 3:
-        logger.error('Usage: sway-notify-client.py <host> <title> <message> [urgency] [identifier]')
-        logger.info('Example: sway-notify-client.py 192.168.1.100 "Claude Code" "Needs approval" critical my-task-123')
+        logger.error('Usage: sway-notify-client <host> <title> <message> [urgency] [identifier]')
+        logger.info('Example: sway-notify-client 192.168.1.100 "Claude Code" "Needs approval" critical my-task-123')
         sys.exit(1)
 
     host = sys.argv[1]

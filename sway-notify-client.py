@@ -10,17 +10,18 @@ import ssl
 import sys
 import time
 from pathlib import Path
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 import urllib.request
 import urllib.error
 from loguru import logger
 
 
-# Retry intervals in seconds: 1min, 2min, 5min, 30min, 1h, 2h
-RETRY_INTERVALS = [60, 120, 300, 1800, 3600, 7200]
-STATE_DIR = Path.home() / '.local/state/sway-remote-notify'
-RESET_HOUR = 10  # Reset retry count at 10:00 every day
+# Configuration
+TIMEZONE = timezone(timedelta(hours=8))  # UTC+8 (China Standard Time)
+RESET_HOUR = 10  # Daily reset at 10:00 (UTC+8)
 MAX_DAYS = 7  # Give up after 7 days
+RETRY_INTERVALS = [60, 120, 300, 1800, 3600, 7200]  # 1min, 2min, 5min, 30min, 1h, 2h
+STATE_DIR = Path.home() / '.local/state/sway-remote-notify'
 
 
 class NotificationState:
@@ -35,20 +36,22 @@ class NotificationState:
     def _load_state(self):
         """Load state from file"""
         if not self.state_file.exists():
+            now = datetime.now(TIMEZONE)
             return {
                 'retry_count': 0,
-                'start_date': datetime.now().isoformat(),
-                'last_reset_date': datetime.now().date().isoformat()
+                'start_date': now.isoformat(),
+                'last_reset_date': now.date().isoformat()
             }
 
         try:
             with open(self.state_file, 'r') as f:
                 return json.load(f)
         except:
+            now = datetime.now(TIMEZONE)
             return {
                 'retry_count': 0,
-                'start_date': datetime.now().isoformat(),
-                'last_reset_date': datetime.now().date().isoformat()
+                'start_date': now.isoformat(),
+                'last_reset_date': now.date().isoformat()
             }
 
     def _save_state(self):
@@ -59,7 +62,8 @@ class NotificationState:
     def should_continue(self):
         """Check if should continue retrying"""
         start_date = datetime.fromisoformat(self.state['start_date'])
-        days_elapsed = (datetime.now() - start_date).days
+        now = datetime.now(TIMEZONE)
+        days_elapsed = (now - start_date).days
 
         if days_elapsed >= MAX_DAYS:
             logger.warning(f"Reached maximum retry period ({MAX_DAYS} days), giving up")
@@ -69,13 +73,13 @@ class NotificationState:
 
     def check_daily_reset(self):
         """Check and perform daily reset if needed"""
-        now = datetime.now()
+        now = datetime.now(TIMEZONE)
         last_reset_date = datetime.fromisoformat(self.state['last_reset_date']).date()
         today = now.date()
 
-        # If it's a new day and current time is past reset hour
+        # If it's a new day and current time is past reset hour (UTC+8)
         if today > last_reset_date and now.hour >= RESET_HOUR:
-            logger.info("Daily reset at 10:00, resetting retry count")
+            logger.info("Daily reset at 10:00 (UTC+8), resetting retry count")
             self.state['retry_count'] = 0
             self.state['last_reset_date'] = today.isoformat()
             self._save_state()

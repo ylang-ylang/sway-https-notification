@@ -53,15 +53,7 @@ chmod +x ~/bin/sway-notify
 # 2. 测试连接（替换为实际 IP）
 ~/bin/sway-notify 192.168.1.100 "测试" "远程通知"
 
-# 3. 在 Claude Code Hook 中使用
-# ~/.config/claude-code/settings.json:
-{
-  "hooks": {
-    "user-prompt-submit": {
-      "command": "~/bin/sway-notify 192.168.1.100 'Claude Code' '等待批准' critical"
-    }
-  }
-}
+# 3. 在 Claude Code Hook 中使用（见下方 Claude Code 集成章节）
 ```
 
 **重要：** 客户端和证书必须在同一目录，客户端会自动查找并使用证书验证服务器。
@@ -81,6 +73,219 @@ sway-notify 192.168.1.100 "错误" "服务器宕机" critical
 # 低优先级
 sway-notify 192.168.1.100 "提醒" "记得喝水" low
 ```
+
+## Claude Code 集成
+
+Sway Remote Notify 支持作为 Claude Code 的 **PermissionRequest Hook**，实现远程授权控制。
+
+### 工作原理
+
+1. Claude Code 需要执行操作时触发 PermissionRequest hook
+2. Hook 调用 `sway-notify-client` 并通过 stdin 传递权限请求 JSON
+3. 客户端解析请求，向 Sway 桌面发送通知
+4. 服务端显示通知，用户点击 Approve/Reject
+5. 客户端收到用户决策，返回 JSON 给 Claude Code
+6. Claude Code 根据决策执行或拒绝操作
+
+### 智能重试机制
+
+客户端内置智能重试，无需额外配置：
+
+- **自动重试间隔**：1分钟 → 2分钟 → 5分钟 → 30分钟 → 1小时 → 2小时
+- **每日重置**：每天 10:00 (UTC+8) 重试计数归零
+- **最长等待**：7 天后自动放弃
+- **状态持久化**：重启后继续重试
+
+**使用场景：** 远程机器上的 Claude Code 需要批准，但你暂时离开桌面，重试机制会持续发送通知直到你回来批准。
+
+### 配置方法
+
+#### 1. 安装客户端
+
+```bash
+# 方法 1: 使用 uv（推荐）
+uv tool install --from . sway-notify-client
+
+# 方法 2: 使用 pip
+pip install .
+
+# 验证安装
+which sway-notify-client
+```
+
+#### 2. 配置 Claude Code
+
+编辑 `~/.claude/settings.json`（或项目的 `.claude/settings.json`）：
+
+```json
+{
+  "hooks": {
+    "PermissionRequest": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sway-notify-client 192.168.1.100",
+            "timeout": 120
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+**重要参数说明：**
+- `192.168.1.100`：替换为你的 Sway 机器 IP 地址
+- `timeout: 120`：hook 超时时间（秒），建议至少 120 秒
+- `matcher: "*"`：匹配所有工具调用
+
+#### 3. 显示信息
+
+通知会显示以下信息：
+
+```
+标题: Claude Code Permission
+内容:
+[项目名称] 工具名
+命令/描述（前 200 字符）
+```
+
+**示例：**
+```
+Claude Code Permission
+[stow_claude_code_cfg] Bash
+git push origin main
+```
+
+### 环境变量
+
+客户端自动读取以下 Claude Code 环境变量：
+
+- `CLAUDE_PROJECT_DIR`：项目目录路径（用于提取项目名称）
+
+### Hook 模式检测
+
+客户端自动检测运行模式：
+
+```bash
+# Hook 模式（有 stdin 输入）
+echo '{"tool_name":"Bash",...}' | sway-notify-client 192.168.1.100
+
+# CLI 模式（无 stdin）
+sway-notify-client 192.168.1.100 "标题" "消息"
+```
+
+### 测试 Hook
+
+```bash
+# 模拟 Claude Code 权限请求
+echo '{
+  "tool_name": "Bash",
+  "tool_input": {
+    "command": "git push origin main",
+    "description": "Push commits to remote"
+  }
+}' | sway-notify-client 127.0.0.1
+```
+
+**预期输出：**
+```
+2024-01-08 10:30:15 | INFO     | Permission request from project: stow_claude_code_cfg
+2024-01-08 10:30:15 | INFO     | Tool: Bash
+2024-01-08 10:30:15 | INFO     | Command: git push origin main
+2024-01-08 10:30:15 | INFO     | Sending notification to 127.0.0.1, waiting for response...
+2024-01-08 10:30:20 | SUCCESS  | Received response: approve
+2024-01-08 10:30:20 | SUCCESS  | Permission approved for: Bash
+{"hookSpecificOutput": {"hookEventName": "PermissionRequest", "decision": {"behavior": "allow"}}}
+```
+
+### 决策响应格式
+
+客户端返回标准 Claude Code hook 响应：
+
+**批准：**
+```json
+{
+  "hookSpecificOutput": {
+    "hookEventName": "PermissionRequest",
+    "decision": {
+      "behavior": "allow"
+    }
+  }
+}
+```
+
+**拒绝：**
+```json
+{
+  "hookSpecificOutput": {
+    "hookEventName": "PermissionRequest",
+    "decision": {
+      "behavior": "deny"
+    }
+  }
+}
+```
+
+### 多机器配置
+
+每台机器在自己的 `settings.json` 中配置各自的 Sway 主机地址：
+
+```bash
+# Remote Machine A -> Sway Host 192.168.1.100
+{
+  "hooks": {
+    "PermissionRequest": [
+      {
+        "matcher": "*",
+        "hooks": [{"type": "command", "command": "sway-notify-client 192.168.1.100", "timeout": 120}]
+      }
+    ]
+  }
+}
+
+# Remote Machine B -> Sway Host 192.168.1.101
+{
+  "hooks": {
+    "PermissionRequest": [
+      {
+        "matcher": "*",
+        "hooks": [{"type": "command", "command": "sway-notify-client 192.168.1.101", "timeout": 120}]
+      }
+    ]
+  }
+}
+```
+
+### 故障排查
+
+**Hook 未触发：**
+```bash
+# 检查 Claude Code 权限配置
+cat ~/.claude/settings.json
+
+# 检查客户端可执行
+which sway-notify-client
+
+# 手动测试
+echo '{"tool_name":"Test","tool_input":{}}' | sway-notify-client 127.0.0.1
+```
+
+**连接失败：**
+```bash
+# 检查网络连通性
+ping 192.168.1.100
+nc -zv 192.168.1.100 8765
+
+# 检查证书
+ls -l $(dirname $(which sway-notify-client))/server-cert.pem
+```
+
+**日志查看：**
+- 客户端日志自动输出到 stderr
+- 服务端日志：`journalctl --user -u sway-notify-server -f`
 
 ## API 参考
 

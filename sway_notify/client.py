@@ -3,6 +3,7 @@
 Sway Notification Client - HTTPS version with retry mechanism
 Send notifications to Sway from remote machines with intelligent retry
 Uses public key (server-cert.pem) from Git to verify server identity
+Supports Claude Code PermissionRequest hook integration
 """
 
 import json
@@ -259,9 +260,18 @@ def send_with_retry(host: str, title: str, message: str, urgency: str = 'normal'
 
 def main():
     """Command line entry point"""
+
+    # Check if running in Claude Code hook mode (--hook flag or exactly 1 arg with stdin)
+    if len(sys.argv) == 2 and not sys.stdin.isatty():
+        # Hook mode: sway-notify-client <host> < stdin
+        claude_hook_mode()
+        return
+
+    # Normal CLI mode
     if len(sys.argv) < 3:
         logger.error('Usage: sway-notify-client <host> <title> <message> [urgency] [identifier]')
         logger.info('Example: sway-notify-client 192.168.1.100 "Claude Code" "Needs approval" critical my-task-123')
+        logger.info('Hook mode: sway-notify-client <host> < stdin')
         sys.exit(1)
 
     host = sys.argv[1]
@@ -276,6 +286,88 @@ def main():
     else:
         logger.error("Request not approved")
         sys.exit(1)
+
+
+def claude_hook_mode():
+    """
+    Claude Code PermissionRequest hook mode
+    Reads permission request from stdin (JSON), sends notification, returns decision
+
+    Usage: sway-notify-client <host> (reads permission request from stdin)
+    """
+    try:
+        import os
+
+        # Get host from command line argument
+        if len(sys.argv) < 2:
+            logger.error("Claude hook mode requires host argument")
+            logger.error("Usage: sway-notify-client <host> < stdin")
+            sys.exit(0)
+
+        host = sys.argv[1]
+
+        # Read permission request from stdin
+        request = json.load(sys.stdin)
+
+        # Extract information from Claude request
+        tool_name = request.get('tool_name', 'Unknown')
+        tool_input = request.get('tool_input', {})
+        command = tool_input.get('command', '')
+        description = tool_input.get('description', '')
+
+        # Get project directory from environment
+        project_dir = os.environ.get('CLAUDE_PROJECT_DIR', 'Unknown')
+        project_name = Path(project_dir).name if project_dir != 'Unknown' else 'Unknown'
+
+        # Construct detailed message with project info and command
+        if command:
+            # Show project name and command for Bash tools
+            message = f"[{project_name}] {tool_name}\n{command[:200]}"
+        elif description:
+            message = f"[{project_name}] {tool_name}\n{description[:200]}"
+        else:
+            message = f"[{project_name}] {tool_name} operation"
+
+        # Log the request details
+        logger.info(f"Permission request from project: {project_name}")
+        logger.info(f"Tool: {tool_name}")
+        if command:
+            logger.info(f"Command: {command}")
+
+        # Send notification and wait for response
+        identifier = f"claude-permission-{int(time.time())}"
+        approved = send_with_retry(host, "Claude Code Permission", message, "critical", identifier)
+
+        # Return decision to Claude Code
+        if approved:
+            decision = {
+                "hookSpecificOutput": {
+                    "hookEventName": "PermissionRequest",
+                    "decision": {
+                        "behavior": "allow"
+                    }
+                }
+            }
+            logger.success(f"Permission approved for: {tool_name}")
+            print(json.dumps(decision))
+            sys.exit(0)
+        else:
+            decision = {
+                "hookSpecificOutput": {
+                    "hookEventName": "PermissionRequest",
+                    "decision": {
+                        "behavior": "deny"
+                    }
+                }
+            }
+            logger.warning(f"Permission denied for: {tool_name}")
+            print(json.dumps(decision))
+            sys.exit(0)
+
+    except Exception as e:
+        logger.error(f"Claude hook mode error: {e}")
+        # On error, let user decide manually (return nothing)
+        sys.exit(0)
 
 
 if __name__ == '__main__':

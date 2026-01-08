@@ -261,17 +261,17 @@ def send_with_retry(host: str, title: str, message: str, urgency: str = 'normal'
 def main():
     """Command line entry point"""
 
-    # Check if running in Claude Code hook mode (--hook flag or exactly 1 arg with stdin)
-    if len(sys.argv) == 2 and not sys.stdin.isatty():
-        # Hook mode: sway-notify-client <host> < stdin
-        claude_hook_mode()
+    # Check if running in Claude Code hook mode (--claude-hook flag)
+    if len(sys.argv) >= 3 and sys.argv[1] == '--claude-hook':
+        # Hook mode: sway-notify-client --claude-hook <host> < stdin
+        claude_hook_mode(sys.argv[2])
         return
 
     # Normal CLI mode
-    if len(sys.argv) < 3:
+    if len(sys.argv) < 4:
         logger.error('Usage: sway-notify-client <host> <title> <message> [urgency] [identifier]')
         logger.info('Example: sway-notify-client 192.168.1.100 "Claude Code" "Needs approval" critical my-task-123')
-        logger.info('Hook mode: sway-notify-client <host> < stdin')
+        logger.info('Hook mode: sway-notify-client --claude-hook <host> < stdin')
         sys.exit(1)
 
     host = sys.argv[1]
@@ -288,23 +288,18 @@ def main():
         sys.exit(1)
 
 
-def claude_hook_mode():
+def claude_hook_mode(host: str):
     """
     Claude Code PermissionRequest hook mode
     Reads permission request from stdin (JSON), sends notification, returns decision
 
-    Usage: sway-notify-client <host> (reads permission request from stdin)
+    Usage: sway-notify-client --claude-hook <host> < stdin
+
+    Args:
+        host: Sway machine address
     """
     try:
         import os
-
-        # Get host from command line argument
-        if len(sys.argv) < 2:
-            logger.error("Claude hook mode requires host argument")
-            logger.error("Usage: sway-notify-client <host> < stdin")
-            sys.exit(0)
-
-        host = sys.argv[1]
 
         # Read permission request from stdin
         request = json.load(sys.stdin)

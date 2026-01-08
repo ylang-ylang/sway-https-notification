@@ -126,7 +126,7 @@ which sway-notify-client
         "hooks": [
           {
             "type": "command",
-            "command": "sway-notify-client 192.168.1.100",
+            "command": "sway-notify-client --claude-hook 192.168.1.100",
             "timeout": 120
           }
         ]
@@ -137,6 +137,7 @@ which sway-notify-client
 ```
 
 **重要参数说明：**
+- `--claude-hook`：明确标识为 Claude Code hook 模式
 - `192.168.1.100`：替换为你的 Sway 机器 IP 地址
 - `timeout: 120`：hook 超时时间（秒），建议至少 120 秒
 - `matcher: "*"`：匹配所有工具调用
@@ -167,13 +168,13 @@ git push origin main
 
 ### Hook 模式检测
 
-客户端自动检测运行模式：
+客户端通过 `--claude-hook` 参数明确区分运行模式：
 
 ```bash
-# Hook 模式（有 stdin 输入）
-echo '{"tool_name":"Bash",...}' | sway-notify-client 192.168.1.100
+# Hook 模式（Claude Code 集成）
+sway-notify-client --claude-hook 192.168.1.100 < stdin
 
-# CLI 模式（无 stdin）
+# CLI 模式（命令行使用）
 sway-notify-client 192.168.1.100 "标题" "消息"
 ```
 
@@ -187,7 +188,7 @@ echo '{
     "command": "git push origin main",
     "description": "Push commits to remote"
   }
-}' | sway-notify-client 127.0.0.1
+}' | sway-notify-client --claude-hook 127.0.0.1
 ```
 
 **预期输出：**
@@ -240,7 +241,7 @@ echo '{
     "PermissionRequest": [
       {
         "matcher": "*",
-        "hooks": [{"type": "command", "command": "sway-notify-client 192.168.1.100", "timeout": 120}]
+        "hooks": [{"type": "command", "command": "sway-notify-client --claude-hook 192.168.1.100", "timeout": 120}]
       }
     ]
   }
@@ -252,7 +253,7 @@ echo '{
     "PermissionRequest": [
       {
         "matcher": "*",
-        "hooks": [{"type": "command", "command": "sway-notify-client 192.168.1.101", "timeout": 120}]
+        "hooks": [{"type": "command", "command": "sway-notify-client --claude-hook 192.168.1.101", "timeout": 120}]
       }
     ]
   }
@@ -270,7 +271,7 @@ cat ~/.claude/settings.json
 which sway-notify-client
 
 # 手动测试
-echo '{"tool_name":"Test","tool_input":{}}' | sway-notify-client 127.0.0.1
+echo '{"tool_name":"Test","tool_input":{}}' | sway-notify-client --claude-hook 127.0.0.1
 ```
 
 **连接失败：**

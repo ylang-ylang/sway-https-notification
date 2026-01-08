@@ -1,20 +1,103 @@
 #!/usr/bin/env python3
 """
-Sway Notification Client - HTTPS version
-Send notifications to Sway from remote machines
+Sway Notification Client - HTTPS version with retry mechanism
+Send notifications to Sway from remote machines with intelligent retry
 Uses public key (server-cert.pem) from Git to verify server identity
 """
 
 import json
 import ssl
 import sys
+import time
 from pathlib import Path
+from datetime import datetime, timedelta
 import urllib.request
 import urllib.error
 from loguru import logger
 
 
-# Find certificate file location
+# Retry intervals in seconds: 1min, 2min, 5min, 30min, 1h, 2h
+RETRY_INTERVALS = [60, 120, 300, 1800, 3600, 7200]
+STATE_DIR = Path.home() / '.local/state/sway-remote-notify'
+RESET_HOUR = 10  # Reset retry count at 10:00 every day
+MAX_DAYS = 7  # Give up after 7 days
+
+
+class NotificationState:
+    """Manages notification retry state"""
+
+    def __init__(self, identifier: str):
+        self.identifier = identifier
+        self.state_file = STATE_DIR / f"{identifier}.json"
+        STATE_DIR.mkdir(parents=True, exist_ok=True)
+        self.state = self._load_state()
+
+    def _load_state(self):
+        """Load state from file"""
+        if not self.state_file.exists():
+            return {
+                'retry_count': 0,
+                'start_date': datetime.now().isoformat(),
+                'last_reset_date': datetime.now().date().isoformat()
+            }
+
+        try:
+            with open(self.state_file, 'r') as f:
+                return json.load(f)
+        except:
+            return {
+                'retry_count': 0,
+                'start_date': datetime.now().isoformat(),
+                'last_reset_date': datetime.now().date().isoformat()
+            }
+
+    def _save_state(self):
+        """Save state to file"""
+        with open(self.state_file, 'w') as f:
+            json.dump(self.state, f, indent=2)
+
+    def should_continue(self):
+        """Check if should continue retrying"""
+        start_date = datetime.fromisoformat(self.state['start_date'])
+        days_elapsed = (datetime.now() - start_date).days
+
+        if days_elapsed >= MAX_DAYS:
+            logger.warning(f"Reached maximum retry period ({MAX_DAYS} days), giving up")
+            return False
+
+        return True
+
+    def check_daily_reset(self):
+        """Check and perform daily reset if needed"""
+        now = datetime.now()
+        last_reset_date = datetime.fromisoformat(self.state['last_reset_date']).date()
+        today = now.date()
+
+        # If it's a new day and current time is past reset hour
+        if today > last_reset_date and now.hour >= RESET_HOUR:
+            logger.info("Daily reset at 10:00, resetting retry count")
+            self.state['retry_count'] = 0
+            self.state['last_reset_date'] = today.isoformat()
+            self._save_state()
+
+    def get_retry_interval(self):
+        """Get current retry interval in seconds"""
+        retry_count = self.state['retry_count']
+        if retry_count >= len(RETRY_INTERVALS):
+            return None  # No more retries
+        return RETRY_INTERVALS[retry_count]
+
+    def increment_retry(self):
+        """Increment retry count"""
+        self.state['retry_count'] += 1
+        self._save_state()
+
+    def clear(self):
+        """Clear state (when notification is approved/rejected)"""
+        if self.state_file.exists():
+            self.state_file.unlink()
+
+
 def find_cert_file():
     """
     Find server-cert.pem location
@@ -24,7 +107,7 @@ def find_cert_file():
     """
     script_dir = Path(__file__).parent
     cert_locations = [
-        script_dir / 'server-cert.pem',  # Same directory as client script
+        script_dir / 'server-cert.pem',
         Path.home() / '.config/sway/thirdparty-tool/sway-remote-notify/server-cert.pem'
     ]
 
@@ -35,18 +118,19 @@ def find_cert_file():
     return None
 
 
-def send_notification(host: str, title: str, message: str, urgency: str = 'normal'):
+def send_notification_with_wait(host: str, title: str, message: str, urgency: str = 'normal', timeout: int = 120):
     """
-    Send notification to Sway machine
+    Send notification and wait for user response
 
     Args:
-        host: Sway machine address (IP or domain)
+        host: Sway machine address
         title: Notification title
         message: Notification content
-        urgency: Urgency level (low, normal, critical)
+        urgency: Urgency level
+        timeout: Wait timeout in seconds (should be > 60s to allow user response)
 
     Returns:
-        bool: Whether successful
+        str: 'approve', 'reject', 'timeout', 'dismiss', or None (on error)
     """
     url = f'https://{host}:8765'
 
@@ -56,19 +140,16 @@ def send_notification(host: str, title: str, message: str, urgency: str = 'norma
         'urgency': urgency
     }
 
-    # Find certificate file
     cert_file = find_cert_file()
     if not cert_file:
         logger.error('server-cert.pem not found')
         logger.info('Please ensure:')
         logger.info('  1. server-cert.pem is in the same directory as the client script')
         logger.info('  2. or certificate is in ~/.config/sway/thirdparty-tool/sway-remote-notify/')
-        return False
+        return None
 
     try:
-        # Use specified certificate to verify server (prevent MITM attacks)
         ssl_context = ssl.create_default_context(cafile=str(cert_file))
-        # Disable hostname verification (for LAN environment, IP doesn't match cert CN)
         ssl_context.check_hostname = False
 
         req = urllib.request.Request(
@@ -78,42 +159,118 @@ def send_notification(host: str, title: str, message: str, urgency: str = 'norma
             method='POST'
         )
 
-        with urllib.request.urlopen(req, timeout=5, context=ssl_context) as response:
+        logger.info(f"Sending notification to {host}, waiting for response...")
+
+        with urllib.request.urlopen(req, timeout=timeout, context=ssl_context) as response:
             if response.status == 200:
-                return True
+                result_data = json.loads(response.read().decode())
+                result = result_data.get('result', 'unknown')
+                logger.success(f"Received response: {result}")
+                return result
             else:
                 logger.error(f'HTTP {response.status}')
-                return False
+                return None
 
     except ssl.SSLError as e:
         logger.error(f'SSL error: {e}')
-        logger.info('Hint: Server certificate may have been updated, please copy server-cert.pem again')
-        return False
+        logger.info('Hint: Server certificate may have been updated')
+        return None
     except urllib.error.URLError as e:
+        if 'timed out' in str(e.reason):
+            logger.warning(f'Request timed out after {timeout}s')
+            return 'timeout'
         logger.error(f'Connection error: {e.reason}')
-        return False
+        return None
     except Exception as e:
         logger.error(f'Unexpected error: {e}')
+        return None
+
+
+def send_with_retry(host: str, title: str, message: str, urgency: str = 'normal', identifier: str = None):
+    """
+    Send notification with intelligent retry mechanism
+
+    Args:
+        host: Sway machine address
+        title: Notification title
+        message: Notification content
+        urgency: Urgency level
+        identifier: Unique identifier for this notification (for state tracking)
+
+    Returns:
+        bool: True if approved, False otherwise
+    """
+    if not identifier:
+        identifier = f"{host}_{title}_{int(time.time())}"
+
+    state = NotificationState(identifier)
+
+    # Check if should continue (within 7 days)
+    if not state.should_continue():
         return False
+
+    # Check daily reset
+    state.check_daily_reset()
+
+    while True:
+        # Send notification and wait for response
+        result = send_notification_with_wait(host, title, message, urgency, timeout=120)
+
+        if result == 'approve':
+            logger.success("User approved the request")
+            state.clear()
+            return True
+
+        if result == 'reject':
+            logger.info("User rejected the request")
+            state.clear()
+            return False
+
+        # Get retry interval
+        retry_interval = state.get_retry_interval()
+
+        if retry_interval is None:
+            logger.warning("Exhausted all retry intervals for today")
+            return False
+
+        # Log retry info
+        retry_count = state.state['retry_count']
+        interval_mins = retry_interval / 60
+        logger.info(f"No response (result: {result}), retry {retry_count + 1} in {interval_mins:.0f} minute(s)")
+
+        # Wait for retry interval
+        time.sleep(retry_interval)
+
+        # Increment retry count
+        state.increment_retry()
+
+        # Check if should continue before next retry
+        if not state.should_continue():
+            logger.warning("Reached maximum retry period, giving up")
+            return False
+
+        # Check daily reset before next retry
+        state.check_daily_reset()
 
 
 def main():
     """Command line entry point"""
     if len(sys.argv) < 3:
-        logger.error('Usage: sway-notify-client.py <host> <title> <message> [urgency]')
-        logger.info('Example: sway-notify-client.py 192.168.1.100 "Claude Code" "Needs approval" critical')
+        logger.error('Usage: sway-notify-client.py <host> <title> <message> [urgency] [identifier]')
+        logger.info('Example: sway-notify-client.py 192.168.1.100 "Claude Code" "Needs approval" critical my-task-123')
         sys.exit(1)
 
     host = sys.argv[1]
     title = sys.argv[2]
     message = sys.argv[3]
     urgency = sys.argv[4] if len(sys.argv) > 4 else 'normal'
+    identifier = sys.argv[5] if len(sys.argv) > 5 else None
 
-    if send_notification(host, title, message, urgency):
-        logger.success(f'Notification sent to {host}')
+    if send_with_retry(host, title, message, urgency, identifier):
+        logger.success("Request approved")
         sys.exit(0)
     else:
-        logger.error('Failed to send notification')
+        logger.error("Request not approved")
         sys.exit(1)
 
 

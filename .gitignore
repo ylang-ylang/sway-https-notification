@@ -8,4 +8,28 @@ server-key.pem
 .venv/
 __pycache__/
 *.pyc
+*.pyo
+*.pyd
 
+# Python package metadata and build artifacts
+*.egg-info/
+*.egg
+dist/
+build/
+
+# Testing
+.pytest_cache/
+.coverage
+htmlcov/
+.tmp/
+
+# IDE and editor files
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS files
+.DS_Store
+Thumbs.db

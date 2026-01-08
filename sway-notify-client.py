@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
-Sway Notification Client - HTTPS 版本
-从远程机器向 Sway 发送通知
-使用 Git 中的公钥（server-cert.pem）验证服务器身份
+Sway Notification Client - HTTPS version
+Send notifications to Sway from remote machines
+Uses public key (server-cert.pem) from Git to verify server identity
 """
 
 import json
@@ -13,17 +13,17 @@ import urllib.request
 import urllib.error
 
 
-# 查找证书文件位置
+# Find certificate file location
 def find_cert_file():
     """
-    查找 server-cert.pem 位置
-    优先级：
-    1. 脚本同目录
+    Find server-cert.pem location
+    Priority:
+    1. Same directory as script
     2. ~/.config/sway/thirdparty-tool/sway-remote-notify/
     """
     script_dir = Path(__file__).parent
     cert_locations = [
-        script_dir / 'server-cert.pem',  # 和客户端脚本同目录
+        script_dir / 'server-cert.pem',  # Same directory as client script
         Path.home() / '.config/sway/thirdparty-tool/sway-remote-notify/server-cert.pem'
     ]
 
@@ -36,16 +36,16 @@ def find_cert_file():
 
 def send_notification(host: str, title: str, message: str, urgency: str = 'normal'):
     """
-    发送通知到 Sway 机器
+    Send notification to Sway machine
 
     Args:
-        host: Sway 机器地址（IP 或域名）
-        title: 通知标题
-        message: 通知内容
-        urgency: 紧急程度 (low, normal, critical)
+        host: Sway machine address (IP or domain)
+        title: Notification title
+        message: Notification content
+        urgency: Urgency level (low, normal, critical)
 
     Returns:
-        bool: 是否成功
+        bool: Whether successful
     """
     url = f'https://{host}:8765'
 
@@ -55,18 +55,20 @@ def send_notification(host: str, title: str, message: str, urgency: str = 'norma
         'urgency': urgency
     }
 
-    # 查找证书文件
+    # Find certificate file
     cert_file = find_cert_file()
     if not cert_file:
-        print('错误: 找不到 server-cert.pem', file=sys.stderr)
-        print('请确保：', file=sys.stderr)
-        print('  1. server-cert.pem 和客户端脚本在同一目录', file=sys.stderr)
-        print('  2. 或者证书在 ~/.config/sway/thirdparty-tool/sway-remote-notify/', file=sys.stderr)
+        print('Error: server-cert.pem not found', file=sys.stderr)
+        print('Please ensure:', file=sys.stderr)
+        print('  1. server-cert.pem is in the same directory as the client script', file=sys.stderr)
+        print('  2. or certificate is in ~/.config/sway/thirdparty-tool/sway-remote-notify/', file=sys.stderr)
         return False
 
     try:
-        # 使用指定证书验证服务器（防止中间人攻击）
+        # Use specified certificate to verify server (prevent MITM attacks)
         ssl_context = ssl.create_default_context(cafile=str(cert_file))
+        # Disable hostname verification (for LAN environment, IP doesn't match cert CN)
+        ssl_context.check_hostname = False
 
         req = urllib.request.Request(
             url,
@@ -83,8 +85,8 @@ def send_notification(host: str, title: str, message: str, urgency: str = 'norma
                 return False
 
     except ssl.SSLError as e:
-        print(f'SSL 错误: {e}', file=sys.stderr)
-        print('提示: 服务器证书可能已更新，请重新复制 server-cert.pem', file=sys.stderr)
+        print(f'SSL error: {e}', file=sys.stderr)
+        print('Hint: Server certificate may have been updated, please copy server-cert.pem again', file=sys.stderr)
         return False
     except urllib.error.URLError as e:
         print(f'Error: {e.reason}', file=sys.stderr)
@@ -95,10 +97,10 @@ def send_notification(host: str, title: str, message: str, urgency: str = 'norma
 
 
 def main():
-    """命令行入口"""
+    """Command line entry point"""
     if len(sys.argv) < 3:
         print('Usage: sway-notify-client.py <host> <title> <message> [urgency]')
-        print('Example: sway-notify-client.py 192.168.1.100 "Claude Code" "需要批准" critical')
+        print('Example: sway-notify-client.py 192.168.1.100 "Claude Code" "Needs approval" critical')
         sys.exit(1)
 
     host = sys.argv[1]

@@ -1,86 +1,226 @@
 #!/usr/bin/env python3
 """
-Sway Notification Server - HTTPS 版本
-接收来自远程机器的通知请求并在 Sway 中显示
-使用 HTTPS 加密传输
+Sway Notification Server - Async HTTPS version
+Receives notification requests from remote machines and displays them in Sway
+Supports interactive notifications: shows swaynag for user approval/rejection after clicking notification
+Supports concurrent notification processing
 """
 
+import asyncio
 import json
-import subprocess
 import ssl
-from http.server import HTTPServer, BaseHTTPRequestHandler
+import subprocess
+import threading
 from pathlib import Path
+from aiohttp import web
+import dbus
+import dbus.mainloop.glib
+from gi.repository import GLib
 
 PORT = 8765
 CERT_DIR = Path.home() / '.config/sway/thirdparty-tool/sway-remote-notify'
 CERT_FILE = CERT_DIR / 'server-cert.pem'
 KEY_FILE = CERT_DIR / 'server-key.pem'
 
+# Store pending notification responses
+# notification_id -> asyncio.Future
+pending_notifications = {}
 
-class NotificationHandler(BaseHTTPRequestHandler):
-    """HTTP 请求处理器"""
 
-    def do_POST(self):
-        """处理 POST 请求"""
+class NotificationManager:
+    """Notification Manager - Handles D-Bus signals"""
+
+    def __init__(self, loop):
+        self.loop = loop  # asyncio event loop
+        self.bus = None
+        self.notify_interface = None
+
+    def initialize(self):
+        """Initialize D-Bus connection (in GLib thread)"""
+        # Initialize D-Bus GLib main loop
+        dbus.mainloop.glib.DBusGMainLoop(set_as_default=True)
+        self.bus = dbus.SessionBus()
+
+        # Get notification service
+        notify = self.bus.get_object('org.freedesktop.Notifications',
+                                      '/org/freedesktop/Notifications')
+        self.notify_interface = dbus.Interface(notify, 'org.freedesktop.Notifications')
+
+        # Connect to NotificationClosed signal
+        self.bus.add_signal_receiver(
+            self._on_notification_closed,
+            signal_name='NotificationClosed',
+            dbus_interface='org.freedesktop.Notifications'
+        )
+
+    def _on_notification_closed(self, notification_id, reason):
+        """Handle NotificationClosed signal"""
+        # If this is a notification we're tracking
+        if notification_id in pending_notifications:
+            future = pending_notifications[notification_id]
+
+            # Set Future result in asyncio loop
+            self.loop.call_soon_threadsafe(future.set_result, reason)
+
+    async def send_notification(self, title, message, urgency='normal'):
+        """
+        Send notification and wait for user response
+
+        Returns: ('approve'|'reject'|'timeout'|'dismiss')
+        """
+        # Send notification in GLib thread
+        notification_id = await self.loop.run_in_executor(
+            None,
+            self.notify_interface.Notify,
+            'sway-remote-notify',  # app_name
+            0,                      # replaces_id
+            '',                     # app_icon
+            title,                  # summary
+            message,                # body
+            [],                     # actions (empty)
+            {},                     # hints
+            30000                   # timeout (30 seconds)
+        )
+
+        print(f"Sent notification ID {notification_id}: {title}")
+
+        # Create Future to wait for notification close
+        future = self.loop.create_future()
+        pending_notifications[notification_id] = future
+
         try:
-            # 读取请求
-            content_length = int(self.headers.get('Content-Length', 0))
-            body = self.rfile.read(content_length)
-            data = json.loads(body)
+            # Wait for notification to close (max 60 seconds)
+            reason = await asyncio.wait_for(future, timeout=60.0)
 
-            # 提取参数
-            title = data.get('title', 'Notification')
-            message = data.get('message', '')
-            urgency = data.get('urgency', 'normal')  # low, normal, critical
+            print(f"Notification {notification_id} closed, reason: {reason}")
 
-            if not message:
-                self.send_error(400, 'message is required')
-                return
+            # Handle based on close reason
+            if reason == 2:  # User actively closed
+                # Show swaynag to ask for approval/rejection
+                result = await self._show_swaynag(title, message)
+                return result
+            elif reason == 1:  # Timeout
+                print(f"Notification {notification_id} timed out, auto-reject")
+                return 'timeout'
+            else:
+                print(f"Notification {notification_id} closed by other means, reject")
+                return 'dismiss'
 
-            # 发送通知
-            subprocess.run([
-                'notify-send',
-                '-u', urgency,
-                title,
-                message
-            ], check=True)
+        except asyncio.TimeoutError:
+            print(f"Waiting for notification {notification_id} response timed out")
+            return 'timeout'
 
-            # 返回成功
-            self.send_response(200)
-            self.end_headers()
-            self.wfile.write(b'OK')
+        finally:
+            # Cleanup
+            pending_notifications.pop(notification_id, None)
 
-            print(f"✓ {self.client_address[0]}: {title} - {message}")
+    async def _show_swaynag(self, title, message):
+        """
+        Show swaynag for user choice
 
-        except json.JSONDecodeError:
-            self.send_error(400, 'Invalid JSON')
-        except Exception as e:
-            self.send_error(500, str(e))
+        Returns: 'approve' or 'reject'
+        """
+        print(f"Showing swaynag: {title}")
 
-    def do_GET(self):
-        """健康检查"""
-        if self.path == '/health':
-            self.send_response(200)
-            self.end_headers()
-            self.wfile.write(b'OK')
-        else:
-            self.send_error(404)
+        # Create temporary file to store user choice
+        import tempfile
+        import os
 
-    def log_message(self, format, *args):
-        """静默 HTTP 日志"""
-        pass
+        result_file = tempfile.NamedTemporaryFile(mode='w', delete=False, suffix='.txt')
+        result_file.close()
+        result_path = result_file.name
+
+        try:
+            # Run swaynag with shell commands for buttons
+            proc = await asyncio.create_subprocess_exec(
+                'swaynag',
+                '-m', f'{title}\n\n{message}',
+                '-b', '✓ Approve', f'sh -c "echo approve > {result_path} && pkill -9 swaynag"',
+                '-b', '✗ Reject', f'sh -c "echo reject > {result_path} && pkill -9 swaynag"'
+            )
+
+            # Wait for swaynag to exit
+            await proc.wait()
+
+            # Read result file
+            try:
+                with open(result_path, 'r') as f:
+                    result = f.read().strip()
+
+                if result == 'approve':
+                    print("User approved")
+                    return 'approve'
+                else:
+                    print("User rejected")
+                    return 'reject'
+            except FileNotFoundError:
+                # User closed swaynag directly (Esc or close button)
+                print("User cancelled")
+                return 'reject'
+
+        finally:
+            # Cleanup temporary file
+            try:
+                os.unlink(result_path)
+            except:
+                pass
+
+
+# Global notification manager
+notification_manager = None
+glib_thread = None
+
+
+def run_glib_loop():
+    """Run GLib main loop in separate thread"""
+    loop = GLib.MainLoop()
+    loop.run()
+
+
+async def handle_notification(request):
+    """Handle notification request"""
+    try:
+        data = await request.json()
+
+        title = data.get('title', 'Notification')
+        message = data.get('message', '')
+        urgency = data.get('urgency', 'normal')
+
+        if not message:
+            return web.json_response({'error': 'message is required'}, status=400)
+
+        # Send notification and wait for response (async, non-blocking)
+        result = await notification_manager.send_notification(title, message, urgency)
+
+        print(f"✓ {request.remote}: {title} -> {result}")
+
+        return web.json_response({
+            'status': 'ok',
+            'result': result
+        })
+
+    except json.JSONDecodeError:
+        return web.json_response({'error': 'Invalid JSON'}, status=400)
+    except Exception as e:
+        print(f"Error: {e}")
+        import traceback
+        traceback.print_exc()
+        return web.json_response({'error': str(e)}, status=500)
+
+
+async def health_check(request):
+    """Health check endpoint"""
+    return web.Response(text='OK')
 
 
 def generate_certificate():
-    """自动生成自签名证书"""
-    import subprocess
+    """Auto-generate self-signed certificate"""
+    print('Certificate not found, generating...')
 
-    print('证书不存在，正在自动生成...')
-
-    # 确保目录存在
+    # Ensure directory exists
     CERT_DIR.mkdir(parents=True, exist_ok=True)
 
-    # 使用 openssl 生成证书
+    # Generate certificate using openssl
     try:
         subprocess.run([
             'openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes',
@@ -90,43 +230,75 @@ def generate_certificate():
             '-subj', '/CN=sway-notify-server'
         ], check=True, capture_output=True, text=True)
 
-        # 设置权限
+        # Set permissions
         KEY_FILE.chmod(0o600)
         CERT_FILE.chmod(0o644)
 
-        print(f'✓ 证书生成成功')
-        print(f'  公钥: {CERT_FILE}')
-        print(f'  私钥: {KEY_FILE}')
-        print(f'  有效期: 10 年')
+        print(f'✓ Certificate generated successfully')
+        print(f'  Public key: {CERT_FILE}')
+        print(f'  Private key: {KEY_FILE}')
+        print(f'  Valid for: 10 years')
         print()
 
     except subprocess.CalledProcessError as e:
-        print(f'错误: 证书生成失败')
+        print(f'Error: Certificate generation failed')
         print(f'stderr: {e.stderr}')
         exit(1)
     except FileNotFoundError:
-        print('错误: openssl 未安装')
-        print('请安装: sudo pacman -S openssl')
+        print('Error: openssl not installed')
+        print('Install with: sudo pacman -S openssl')
         exit(1)
 
 
-if __name__ == '__main__':
-    # 检查并自动生成证书
+async def main():
+    """Main function"""
+    global notification_manager, glib_thread
+
+    # Check and auto-generate certificate
     if not CERT_FILE.exists() or not KEY_FILE.exists():
         generate_certificate()
 
-    # 创建 HTTPS 服务器
-    server = HTTPServer(('0.0.0.0', PORT), NotificationHandler)
+    # Get current asyncio loop
+    loop = asyncio.get_event_loop()
 
-    # 配置 SSL
-    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    context.load_cert_chain(CERT_FILE, KEY_FILE)
-    server.socket = context.wrap_socket(server.socket, server_side=True)
+    # Start GLib main loop thread
+    glib_thread = threading.Thread(target=run_glib_loop, daemon=True)
+    glib_thread.start()
 
-    print(f'Sway Notification Server (HTTPS) running on port {PORT}')
-    print(f'证书: {CERT_FILE}')
+    # Wait for GLib thread to start
+    await asyncio.sleep(0.5)
 
+    # Initialize notification manager
+    notification_manager = NotificationManager(loop)
+    await loop.run_in_executor(None, notification_manager.initialize)
+
+    # Create web application
+    app = web.Application()
+    app.router.add_post('/', handle_notification)
+    app.router.add_get('/health', health_check)
+
+    # Configure SSL
+    ssl_context = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
+    ssl_context.load_cert_chain(CERT_FILE, KEY_FILE)
+
+    # Start server
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, '0.0.0.0', PORT, ssl_context=ssl_context)
+    await site.start()
+
+    print(f'Sway Notification Server (Async HTTPS) running on port {PORT}')
+    print(f'Certificate: {CERT_FILE}')
+    print('Supports concurrent notification processing')
+
+    # Keep running
     try:
-        server.serve_forever()
+        await asyncio.Event().wait()
     except KeyboardInterrupt:
         print('\nServer stopped')
+
+
+if __name__ == '__main__':
+    asyncio.run(main())
+
+

@@ -1,5 +1,11 @@
-# 忽略私钥（敏感文件）
+# Ignore private key (sensitive file)
 server-key.pem
 
-# 公钥（server-cert.pem）会被提交到 Git
-# 这样其他机器可以直接使用，无需手动分发
+# Public key (server-cert.pem) will be committed to Git
+# This allows other machines to use it directly without manual distribution
+
+# Python virtual environment
+.venv/
+__pycache__/
+*.pyc
+
